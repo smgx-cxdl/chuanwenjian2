@@ -1,0 +1,507 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>我的跨设备同步板</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 16px;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: #f3f4f6;
+      color: #1f2937;
+    }
+    .container { max-width: 680px; margin: 0 auto; }
+    .header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-bottom: 12px;
+    }
+    .header h1 { font-size: 20px; margin: 0; }
+    .card {
+      background: #fff;
+      border-radius: 12px;
+      padding: 16px;
+      margin-bottom: 14px;
+      box-shadow: 0 1px 3px rgba(0,0,0,0.08);
+    }
+    .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+    input[type="text"], input[type="password"], textarea {
+      width: 100%;
+      padding: 10px 12px;
+      border: 1px solid #d1d5db;
+      border-radius: 8px;
+      font-size: 15px;
+      font-family: inherit;
+      margin-bottom: 10px;
+    }
+    textarea { min-height: 100px; resize: vertical; }
+    button, .btn {
+      padding: 9px 14px;
+      border: none;
+      border-radius: 8px;
+      font-size: 14px;
+      cursor: pointer;
+      background: #2563eb;
+      color: #fff;
+      text-decoration: none;
+      display: inline-block;
+    }
+    button:disabled { opacity: 0.6; cursor: not-allowed; }
+    .btn-gray { background: #6b7280; }
+    .btn-green { background: #059669; }
+    .btn-red { background: #dc2626; }
+    .btn-orange { background: #d97706; }
+    .btn-sm { padding: 6px 10px; font-size: 13px; }
+    .status { font-size: 13px; color: #4b5563; margin-top: 8px; min-height: 18px; }
+    .item-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 8px;
+      font-size: 12px;
+      color: #6b7280;
+    }
+    .item-text {
+      white-space: pre-wrap;
+      word-break: break-all;
+      background: #f9fafb;
+      padding: 10px;
+      border-radius: 8px;
+      border: 1px solid #e5e7eb;
+      font-size: 14px;
+      margin-bottom: 10px;
+    }
+    .item-img {
+      max-width: 100%;
+      max-height: 420px;
+      border-radius: 8px;
+      display: block;
+      margin-bottom: 10px;
+      border: 1px solid #e5e7eb;
+    }
+    .hidden { display: none; }
+    label.file-label {
+      padding: 9px 14px;
+      border-radius: 8px;
+      font-size: 14px;
+      background: #059669;
+      color: #fff;
+      cursor: pointer;
+      display: inline-block;
+    }
+  </style>
+</head>
+<body>
+<div class="container">
+  <div class="header">
+    <h1>跨设备同步板</h1>
+    <div class="row">
+      <button class="btn-gray btn-sm" onclick="toggleConfig()">设置</button>
+      <button class="btn-orange btn-sm" onclick="resetStorage()">🧹 清空还原</button>
+      <button class="btn-sm" onclick="loadItems()">刷新列表</button>
+    </div>
+  </div>
+
+  <!-- 设置区域 -->
+  <div id="configBox" class="card hidden">
+    <div style="font-weight:bold; margin-bottom:10px;">连接设置（仅保存在当前设备浏览器中）</div>
+    <input id="cfgOwner" type="text" placeholder="GitHub 用户名（例如 zhangsan）" />
+    <input id="cfgRepo" type="text" placeholder="私有数据仓库名（例如 sync-data）" />
+    <input id="cfgToken" type="password" placeholder="粘贴你的 Token（github_pat_...）" />
+    <button onclick="saveConfig()">保存并连接</button>
+  </div>
+
+  <!-- 上传区域 -->
+  <div class="card">
+    <textarea id="textInput" placeholder="在这里输入或粘贴文字（电脑上也可以直接 Ctrl+V 粘贴截图）..."></textarea>
+    <div class="row">
+      <button id="sendTextBtn" onclick="uploadText()">发送文字</button>
+      <label class="file-label">
+        选择图片发送
+        <input id="fileInput" type="file" accept="image/*" class="hidden" onchange="uploadImage(this.files[0])" />
+      </label>
+    </div>
+    <div id="status" class="status"></div>
+  </div>
+
+  <!-- 列表区域 -->
+  <div id="listBox"></div>
+</div>
+
+<script>
+  const $ = id => document.getElementById(id);
+  let objectUrls = [];
+
+  function setStatus(msg) {
+    $('status').textContent = msg;
+  }
+
+  function getCfg() {
+    try { return JSON.parse(localStorage.getItem('gh_sync_cfg') || '{}'); }
+    catch { return {}; }
+  }
+
+  function toggleConfig(forceShow) {
+    const box = $('configBox');
+    if (forceShow === true) box.classList.remove('hidden');
+    else if (forceShow === false) box.classList.add('hidden');
+    else box.classList.toggle('hidden');
+  }
+
+  function saveConfig() {
+    const cfg = {
+      owner: $('cfgOwner').value.trim(),
+      repo: $('cfgRepo').value.trim(),
+      token: $('cfgToken').value.trim()
+    };
+    if (!cfg.owner || !cfg.repo || !cfg.token) {
+      alert('请把三项信息填写完整');
+      return;
+    }
+    localStorage.setItem('gh_sync_cfg', JSON.stringify(cfg));
+    toggleConfig(false);
+    loadItems();
+  }
+
+  function repoUrl() {
+    const { owner, repo } = getCfg();
+    return `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`;
+  }
+
+  function apiBase() {
+    return `${repoUrl()}/contents`;
+  }
+
+  function authHeaders(extra = {}) {
+    const { token } = getCfg();
+    return {
+      'Authorization': `Bearer ${token}`,
+      'Accept': 'application/vnd.github+json',
+      ...extra
+    };
+  }
+
+  function blobToBase64(blob) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(reader.result.split(',')[1]);
+      reader.onerror = reject;
+      reader.readAsDataURL(blob);
+    });
+  }
+
+  function makeName(ext) {
+    const rand = Math.random().toString(36).slice(2, 6);
+    return `${Date.now()}_${rand}.${ext}`;
+  }
+
+  function formatTime(filename) {
+    const ts = Number(filename.split('_')[0]);
+    if (!ts) return filename;
+    return new Date(ts).toLocaleString();
+  }
+
+  function getMime(ext) {
+    const map = {
+      png: 'image/png',
+      jpg: 'image/jpeg',
+      jpeg: 'image/jpeg',
+      gif: 'image/gif',
+      webp: 'image/webp',
+      bmp: 'image/bmp',
+      svg: 'image/svg+xml'
+    };
+    return map[ext] || 'image/png';
+  }
+
+  async function putFile(filename, base64Content) {
+    const res = await fetch(`${apiBase()}/items/${filename}`, {
+      method: 'PUT',
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({
+        message: `upload ${filename}`,
+        content: base64Content
+      })
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.message || `上传失败 (${res.status})`);
+    }
+  }
+
+  async function uploadText() {
+    const text = $('textInput').value;
+    if (!text.trim()) { setStatus('请先输入文字'); return; }
+    const cfg = getCfg();
+    if (!cfg.token) { toggleConfig(true); return; }
+
+    $('sendTextBtn').disabled = true;
+    setStatus('正在上传文字...');
+    try {
+      const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
+      const b64 = await blobToBase64(blob);
+      await putFile(makeName('txt'), b64);
+      $('textInput').value = '';
+      setStatus('文字发送成功！');
+      await loadItems();
+    } catch (e) {
+      setStatus('错误：' + e.message);
+    } finally {
+      $('sendTextBtn').disabled = false;
+    }
+  }
+
+  async function uploadImage(file) {
+    if (!file) return;
+    const cfg = getCfg();
+    if (!cfg.token) { toggleConfig(true); return; }
+
+    setStatus('正在上传图片，请稍候...');
+    try {
+      const rawExt = (file.name && file.name.split('.').pop() || 'png').toLowerCase();
+      const ext = /^[a-z0-9]+$/.test(rawExt) ? rawExt : 'png';
+      const b64 = await blobToBase64(file);
+      await putFile(makeName(ext), b64);
+      $('fileInput').value = '';
+      setStatus('图片发送成功！');
+      await loadItems();
+    } catch (e) {
+      setStatus('错误：' + e.message);
+    }
+  }
+
+  async function deleteItem(path, sha) {
+    if (!confirm('确定删除这条记录吗？')) return;
+    setStatus('正在删除...');
+    try {
+      const res = await fetch(`${apiBase()}/${path}`, {
+        method: 'DELETE',
+        headers: authHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ message: `delete ${path}`, sha })
+      });
+      if (!res.ok) throw new Error(`删除失败 (${res.status})`);
+      setStatus('已删除');
+      await loadItems();
+    } catch (e) {
+      setStatus('错误：' + e.message);
+    }
+  }
+
+  // 网吧一键还原：抹除所有历史记录与图片，回到初始空状态
+  async function resetStorage() {
+    if (!confirm('确定要【彻底清空还原】吗？\n\n这会清空当前所有文字图片，并抹除 GitHub 仓库的历史存储记录（就像网吧电脑重启清空一样），释放全部空间。')) {
+      return;
+    }
+    const cfg = getCfg();
+    if (!cfg.token) { toggleConfig(true); return; }
+
+    setStatus('正在执行彻底清空还原...');
+    try {
+      const repoRes = await fetch(repoUrl(), { headers: authHeaders(), cache: 'no-store' });
+      if (!repoRes.ok) throw new Error(`读取仓库失败 (${repoRes.status})`);
+      const repoInfo = await repoRes.json();
+      const branch = repoInfo.default_branch || 'main';
+
+      // 检查分支是否存在（防止刚建的完全空仓库）
+      const checkRef = await fetch(`${repoUrl()}/git/ref/heads/${encodeURIComponent(branch)}`, {
+        headers: authHeaders(),
+        cache: 'no-store'
+      });
+      if (checkRef.status === 404) {
+        setStatus('仓库本来就是空的，无需还原！');
+        await loadItems();
+        return;
+      }
+
+      // 1. 创建仅含 README.md 的全新干净目录树
+      const treeRes = await fetch(`${repoUrl()}/git/trees`, {
+        method: 'POST',
+        headers: authHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({
+          tree: [{ path: 'README.md', mode: '100644', type: 'blob', content: '# sync-data\n' }]
+        })
+      });
+      if (!treeRes.ok) throw new Error(`重置目录失败 (${treeRes.status})`);
+      const treeData = await treeRes.json();
+
+      // 2. 创建无父节点的孤儿提交（彻底断开旧图片历史）
+      const commitRes = await fetch(`${repoUrl()}/git/commits`, {
+        method: 'POST',
+        headers: authHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({
+          message: 'reset storage',
+          tree: treeData.sha,
+          parents: []
+        })
+      });
+      if (!commitRes.ok) throw new Error(`重置提交失败 (${commitRes.status})`);
+      const commitData = await commitRes.json();
+
+      // 3. 强制覆盖主分支
+      const refRes = await fetch(`${repoUrl()}/git/refs/heads/${encodeURIComponent(branch)}`, {
+        method: 'PATCH',
+        headers: authHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ sha: commitData.sha, force: true })
+      });
+      if (!refRes.ok) throw new Error(`覆盖分支失败 (${refRes.status})`);
+
+      setStatus('已彻底还原清空！仓库已回到初始空状态。');
+      await loadItems();
+    } catch (e) {
+      setStatus('还原失败：' + e.message);
+    }
+  }
+
+  async function copyText(text, btn) {
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      ta.remove();
+    }
+    const old = btn.textContent;
+    btn.textContent = '已复制 ✓';
+    setTimeout(() => btn.textContent = old, 1500);
+  }
+
+  async function loadItems() {
+    const cfg = getCfg();
+    if (!cfg.owner || !cfg.repo || !cfg.token) {
+      toggleConfig(true);
+      setStatus('请先在上方填写连接设置');
+      return;
+    }
+
+    objectUrls.forEach(u => URL.revokeObjectURL(u));
+    objectUrls = [];
+    setStatus('正在拉取最新内容...');
+
+    try {
+      const res = await fetch(`${apiBase()}/items`, {
+        headers: authHeaders(),
+        cache: 'no-store'
+      });
+
+      if (res.status === 404) {
+        $('listBox').innerHTML = '<div class="card" style="color:#6b7280;text-align:center;">当前是干净的空状态，发一条文字或图片试试吧！</div>';
+        setStatus('已连接');
+        return;
+      }
+      if (!res.ok) {
+        if (res.status === 401) throw new Error('Token 无效，请检查设置');
+        if (res.status === 403) throw new Error('权限不足，请检查 Token 是否开启了 Contents 读写权限');
+        throw new Error(`加载失败 (${res.status})`);
+      }
+
+      const files = (await res.json())
+        .filter(f => f.type === 'file')
+        .sort((a, b) => b.name.localeCompare(a.name))
+        .slice(0, 20);
+
+      if (files.length === 0) {
+        $('listBox').innerHTML = '<div class="card" style="color:#6b7280;text-align:center;">还没有内容</div>';
+        setStatus('已连接');
+        return;
+      }
+
+      const listBox = $('listBox');
+      listBox.innerHTML = '';
+
+      await Promise.all(files.map(async (file) => {
+        const card = document.createElement('div');
+        card.className = 'card';
+
+        const head = document.createElement('div');
+        head.className = 'item-head';
+        head.innerHTML = `<span>${formatTime(file.name)}</span>`;
+
+        const delBtn = document.createElement('button');
+        delBtn.className = 'btn-red btn-sm';
+        delBtn.textContent = '删除';
+        delBtn.onclick = () => deleteItem(file.path, file.sha);
+        head.appendChild(delBtn);
+        card.appendChild(head);
+
+        listBox.appendChild(card);
+
+        const rawRes = await fetch(`${apiBase()}/${file.path}`, {
+          headers: authHeaders({ 'Accept': 'application/vnd.github.raw' }),
+          cache: 'no-store'
+        });
+
+        const ext = file.name.split('.').pop().toLowerCase();
+        if (ext === 'txt') {
+          const txt = await rawRes.text();
+          const pre = document.createElement('div');
+          pre.className = 'item-text';
+          pre.textContent = txt;
+
+          const cpBtn = document.createElement('button');
+          cpBtn.className = 'btn-sm';
+          cpBtn.textContent = '一键复制文字';
+          cpBtn.onclick = () => copyText(txt, cpBtn);
+
+          card.appendChild(pre);
+          card.appendChild(cpBtn);
+        } else {
+          const buf = await rawRes.arrayBuffer();
+          const blob = new Blob([buf], { type: getMime(ext) });
+          const url = URL.createObjectURL(blob);
+          objectUrls.push(url);
+
+          const img = document.createElement('img');
+          img.className = 'item-img';
+          img.src = url;
+
+          const dlBtn = document.createElement('a');
+          dlBtn.className = 'btn btn-green btn-sm';
+          dlBtn.href = url;
+          dlBtn.download = file.name;
+          dlBtn.textContent = '保存图片';
+
+          card.appendChild(img);
+          card.appendChild(dlBtn);
+        }
+      }));
+
+      setStatus(`同步完成，共显示最新 ${files.length} 条`);
+    } catch (e) {
+      setStatus('错误：' + e.message);
+    }
+  }
+
+  document.addEventListener('paste', (e) => {
+    const items = e.clipboardData && e.clipboardData.items;
+    if (!items) return;
+    for (const item of items) {
+      if (item.type.startsWith('image/')) {
+        const file = item.getAsFile();
+        if (file) {
+          e.preventDefault();
+          uploadImage(file);
+          break;
+        }
+      }
+    }
+  });
+
+  (function init() {
+    const cfg = getCfg();
+    $('cfgOwner').value = cfg.owner || '';
+    $('cfgRepo').value = cfg.repo || '';
+    $('cfgToken').value = cfg.token || '';
+    loadItems();
+  })();
+</script>
+</body>
+</html>
