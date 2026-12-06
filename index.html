@@ -30,7 +30,7 @@
       margin-bottom: 14px;
       box-shadow: 0 1px 3px rgba(0,0,0,0.08);
     }
-    .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+    .row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
     input[type="text"], input[type="password"], textarea {
       width: 100%;
       padding: 10px 12px;
@@ -79,11 +79,19 @@
     }
     .item-img {
       max-width: 100%;
-      max-height: 420px;
+      max-height: 460px;
       border-radius: 8px;
       display: block;
       margin-bottom: 10px;
       border: 1px solid #e5e7eb;
+    }
+    .tip-box {
+      padding: 12px;
+      background: #f9fafb;
+      border-radius: 8px;
+      font-size: 13px;
+      color: #4b5563;
+      margin-bottom: 8px;
     }
     .hidden { display: none; }
     label.file-label {
@@ -94,6 +102,21 @@
       color: #fff;
       cursor: pointer;
       display: inline-block;
+    }
+    label.check-label {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 14px;
+      color: #374151;
+      cursor: pointer;
+      user-select: none;
+    }
+    label.check-label input {
+      width: 16px;
+      height: 16px;
+      cursor: pointer;
+      margin: 0;
     }
   </style>
 </head>
@@ -111,8 +134,8 @@
   <!-- 设置区域 -->
   <div id="configBox" class="card hidden">
     <div style="font-weight:bold; margin-bottom:10px;">连接设置（仅保存在当前设备浏览器中）</div>
-    <input id="cfgOwner" type="text" placeholder="GitHub 用户名（例如 zhangsan）" />
-    <input id="cfgRepo" type="text" placeholder="私有数据仓库名（例如 sync-data）" />
+    <input id="cfgOwner" type="text" placeholder="GitHub 用户名（例如 smgx-cxdl）" />
+    <input id="cfgRepo" type="text" placeholder="私有数据仓库名（例如 chuanwenjian）" />
     <input id="cfgToken" type="password" placeholder="粘贴你的 Token（github_pat_...）" />
     <button onclick="saveConfig()">保存并连接</button>
   </div>
@@ -125,6 +148,10 @@
       <label class="file-label">
         选择图片发送
         <input id="fileInput" type="file" accept="image/*" class="hidden" onchange="uploadImage(this.files[0])" />
+      </label>
+      <label class="check-label" title="不勾选时会自动压缩大图以加快传输速度；勾选后直接发送原图">
+        <input id="rawMode" type="checkbox" />
+        发送原图
       </label>
     </div>
     <div id="status" class="status"></div>
@@ -187,6 +214,24 @@
     };
   }
 
+  function formatSize(bytes) {
+    if (!bytes && bytes !== 0) return '';
+    if (bytes < 1024) return bytes + ' B';
+    if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(0) + ' KB';
+    return (bytes / (1024 * 1024)).toFixed(1) + ' MB';
+  }
+
+  function getFileExt(file) {
+    const rawExt = (file.name && file.name.includes('.') ? file.name.split('.').pop() : '').toLowerCase();
+    if (/^[a-z0-9]+$/.test(rawExt)) return rawExt;
+    if (file.type && file.type.includes('/')) {
+      const sub = file.type.split('/')[1].split('+')[0].toLowerCase();
+      if (sub === 'jpeg') return 'jpg';
+      if (/^[a-z0-9]+$/.test(sub)) return sub;
+    }
+    return 'png';
+  }
+
   function blobToBase64(blob) {
     return new Promise((resolve, reject) => {
       const reader = new FileReader();
@@ -194,6 +239,54 @@
       reader.onerror = reject;
       reader.readAsDataURL(blob);
     });
+  }
+
+  // 自动压缩大图并转为通用 JPG（GIF 动图和 300KB 以内小图保持原样）
+  async function compressImage(file) {
+    if (file.type === 'image/gif') {
+      return { blob: file, ext: 'gif' };
+    }
+    try {
+      const url = URL.createObjectURL(file);
+      const img = await new Promise((resolve, reject) => {
+        const i = new Image();
+        i.onload = () => resolve(i);
+        i.onerror = reject;
+        i.src = url;
+      });
+      URL.revokeObjectURL(url);
+
+      if (file.size <= 300 * 1024 && (file.type === 'image/png' || file.type === 'image/jpeg' || file.type === 'image/webp')) {
+        const ext = file.type.split('/')[1].replace('jpeg', 'jpg');
+        return { blob: file, ext };
+      }
+
+      const maxSide = 1920;
+      let { width, height } = img;
+      if (width > maxSide || height > maxSide) {
+        if (width >= height) {
+          height = Math.round(height * maxSide / width);
+          width = maxSide;
+        } else {
+          width = Math.round(width * maxSide / height);
+          height = maxSide;
+        }
+      }
+
+      const canvas = document.createElement('canvas');
+      canvas.width = width;
+      canvas.height = height;
+      const ctx = canvas.getContext('2d');
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, width, height);
+      ctx.drawImage(img, 0, 0, width, height);
+
+      const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.85));
+      if (!blob) throw new Error('compress failed');
+      return { blob, ext: 'jpg' };
+    } catch {
+      return { blob: file, ext: getFileExt(file) };
+    }
   }
 
   function makeName(ext) {
@@ -217,7 +310,7 @@
       bmp: 'image/bmp',
       svg: 'image/svg+xml'
     };
-    return map[ext] || 'image/png';
+    return map[ext] || 'image/jpeg';
   }
 
   async function putFile(filename, base64Content) {
@@ -260,19 +353,31 @@
   async function uploadImage(file) {
     if (!file) return;
     const cfg = getCfg();
-    if (!cfg.token) { toggleConfig(true); return; }
+    if (!cfg.token) { toggleConfig(true); $('fileInput').value = ''; return; }
 
-    setStatus('正在上传图片，请稍候...');
+    const isRaw = $('rawMode').checked;
     try {
-      const rawExt = (file.name && file.name.split('.').pop() || 'png').toLowerCase();
-      const ext = /^[a-z0-9]+$/.test(rawExt) ? rawExt : 'png';
-      const b64 = await blobToBase64(file);
+      let uploadBlob = file;
+      let ext = getFileExt(file);
+
+      if (isRaw) {
+        setStatus(`正在上传原图 (${formatSize(file.size)})，请稍候...`);
+      } else {
+        setStatus('正在压缩图片...');
+        const compressed = await compressImage(file);
+        uploadBlob = compressed.blob;
+        ext = compressed.ext;
+        setStatus(`正在上传压缩图 (${formatSize(uploadBlob.size)})...`);
+      }
+
+      const b64 = await blobToBase64(uploadBlob);
       await putFile(makeName(ext), b64);
-      $('fileInput').value = '';
-      setStatus('图片发送成功！');
+      setStatus(isRaw ? '原图发送成功！' : '图片发送成功！');
       await loadItems();
     } catch (e) {
       setStatus('错误：' + e.message);
+    } finally {
+      $('fileInput').value = '';
     }
   }
 
@@ -293,9 +398,8 @@
     }
   }
 
-  // 网吧一键还原：抹除所有历史记录与图片，回到初始空状态
   async function resetStorage() {
-    if (!confirm('确定要【彻底清空还原】吗？\n\n这会清空当前所有文字图片，并抹除 GitHub 仓库的历史存储记录（就像网吧电脑重启清空一样），释放全部空间。')) {
+    if (!confirm('确定要【彻底清空还原】吗？\n\n这会清空当前所有文字图片，并抹除仓库的历史记录（就像网吧电脑重启清空一样），释放全部空间。')) {
       return;
     }
     const cfg = getCfg();
@@ -308,7 +412,6 @@
       const repoInfo = await repoRes.json();
       const branch = repoInfo.default_branch || 'main';
 
-      // 检查分支是否存在（防止刚建的完全空仓库）
       const checkRef = await fetch(`${repoUrl()}/git/ref/heads/${encodeURIComponent(branch)}`, {
         headers: authHeaders(),
         cache: 'no-store'
@@ -319,7 +422,6 @@
         return;
       }
 
-      // 1. 创建仅含 README.md 的全新干净目录树
       const treeRes = await fetch(`${repoUrl()}/git/trees`, {
         method: 'POST',
         headers: authHeaders({ 'Content-Type': 'application/json' }),
@@ -330,7 +432,6 @@
       if (!treeRes.ok) throw new Error(`重置目录失败 (${treeRes.status})`);
       const treeData = await treeRes.json();
 
-      // 2. 创建无父节点的孤儿提交（彻底断开旧图片历史）
       const commitRes = await fetch(`${repoUrl()}/git/commits`, {
         method: 'POST',
         headers: authHeaders({ 'Content-Type': 'application/json' }),
@@ -343,7 +444,6 @@
       if (!commitRes.ok) throw new Error(`重置提交失败 (${commitRes.status})`);
       const commitData = await commitRes.json();
 
-      // 3. 强制覆盖主分支
       const refRes = await fetch(`${repoUrl()}/git/refs/heads/${encodeURIComponent(branch)}`, {
         method: 'PATCH',
         headers: authHeaders({ 'Content-Type': 'application/json' }),
@@ -374,6 +474,95 @@
     setTimeout(() => btn.textContent = old, 1500);
   }
 
+  async function fetchBlobBytes(sha) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 60000);
+    try {
+      const res = await fetch(`${repoUrl()}/git/blobs/${sha}`, {
+        headers: authHeaders(),
+        cache: 'no-store',
+        signal: controller.signal
+      });
+      if (!res.ok) throw new Error(`下载失败 (${res.status})`);
+      const data = await res.json();
+      const cleanB64 = (data.content || '').replace(/\s/g, '');
+      if (!cleanB64) return new Uint8Array(0);
+      const bin = atob(cleanB64);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) {
+        bytes[i] = bin.charCodeAt(i);
+      }
+      return bytes;
+    } catch (e) {
+      if (e.name === 'AbortError') throw new Error('下载超时（文件较大或网络较慢）');
+      throw e;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  async function loadCardContent(bodyBox, file) {
+    const ext = file.name.split('.').pop().toLowerCase();
+    bodyBox.innerHTML = `<div class="tip-box">正在加载内容 (${formatSize(file.size)})...</div>`;
+
+    try {
+      const bytes = await fetchBlobBytes(file.sha);
+      bodyBox.innerHTML = '';
+
+      if (ext === 'txt') {
+        const txt = new TextDecoder('utf-8').decode(bytes);
+        const pre = document.createElement('div');
+        pre.className = 'item-text';
+        pre.textContent = txt;
+
+        const cpBtn = document.createElement('button');
+        cpBtn.className = 'btn-sm';
+        cpBtn.textContent = '一键复制文字';
+        cpBtn.onclick = () => copyText(txt, cpBtn);
+
+        bodyBox.appendChild(pre);
+        bodyBox.appendChild(cpBtn);
+      } else {
+        const blob = new Blob([bytes], { type: getMime(ext) });
+        const url = URL.createObjectURL(blob);
+        objectUrls.push(url);
+
+        const img = document.createElement('img');
+        img.className = 'item-img';
+        img.src = url;
+        img.onerror = () => {
+          const warn = document.createElement('div');
+          warn.className = 'tip-box';
+          warn.textContent = `当前浏览器不支持直接预览 .${ext} 格式图片，你可以直接点击下方「保存图片」下载查看。`;
+          img.replaceWith(warn);
+        };
+
+        const dlBtn = document.createElement('a');
+        dlBtn.className = 'btn btn-green btn-sm';
+        dlBtn.href = url;
+        dlBtn.download = file.name;
+        dlBtn.textContent = '保存图片';
+
+        bodyBox.appendChild(img);
+        bodyBox.appendChild(dlBtn);
+      }
+    } catch (e) {
+      bodyBox.innerHTML = '';
+      const errBox = document.createElement('div');
+      errBox.className = 'tip-box';
+      errBox.style.color = '#dc2626';
+      errBox.textContent = e.message + ' ';
+
+      const retryBtn = document.createElement('button');
+      retryBtn.className = 'btn-sm';
+      retryBtn.textContent = '点击重试';
+      retryBtn.onclick = () => loadCardContent(bodyBox, file);
+
+      bodyBox.appendChild(errBox);
+      bodyBox.appendChild(retryBtn);
+    }
+  }
+
   async function loadItems() {
     const cfg = getCfg();
     if (!cfg.owner || !cfg.repo || !cfg.token) {
@@ -384,7 +573,7 @@
 
     objectUrls.forEach(u => URL.revokeObjectURL(u));
     objectUrls = [];
-    setStatus('正在拉取最新内容...');
+    setStatus('正在获取目录...');
 
     try {
       const res = await fetch(`${apiBase()}/items`, {
@@ -417,63 +606,29 @@
       const listBox = $('listBox');
       listBox.innerHTML = '';
 
-      await Promise.all(files.map(async (file) => {
+      const tasks = files.map((file) => {
         const card = document.createElement('div');
         card.className = 'card';
 
         const head = document.createElement('div');
         head.className = 'item-head';
-        head.innerHTML = `<span>${formatTime(file.name)}</span>`;
+        head.innerHTML = `<span>${formatTime(file.name)} · ${formatSize(file.size)}</span>`;
 
         const delBtn = document.createElement('button');
         delBtn.className = 'btn-red btn-sm';
         delBtn.textContent = '删除';
         delBtn.onclick = () => deleteItem(file.path, file.sha);
         head.appendChild(delBtn);
-        card.appendChild(head);
 
+        const bodyBox = document.createElement('div');
+        card.appendChild(head);
+        card.appendChild(bodyBox);
         listBox.appendChild(card);
 
-        const rawRes = await fetch(`${apiBase()}/${file.path}`, {
-          headers: authHeaders({ 'Accept': 'application/vnd.github.raw' }),
-          cache: 'no-store'
-        });
+        return loadCardContent(bodyBox, file);
+      });
 
-        const ext = file.name.split('.').pop().toLowerCase();
-        if (ext === 'txt') {
-          const txt = await rawRes.text();
-          const pre = document.createElement('div');
-          pre.className = 'item-text';
-          pre.textContent = txt;
-
-          const cpBtn = document.createElement('button');
-          cpBtn.className = 'btn-sm';
-          cpBtn.textContent = '一键复制文字';
-          cpBtn.onclick = () => copyText(txt, cpBtn);
-
-          card.appendChild(pre);
-          card.appendChild(cpBtn);
-        } else {
-          const buf = await rawRes.arrayBuffer();
-          const blob = new Blob([buf], { type: getMime(ext) });
-          const url = URL.createObjectURL(blob);
-          objectUrls.push(url);
-
-          const img = document.createElement('img');
-          img.className = 'item-img';
-          img.src = url;
-
-          const dlBtn = document.createElement('a');
-          dlBtn.className = 'btn btn-green btn-sm';
-          dlBtn.href = url;
-          dlBtn.download = file.name;
-          dlBtn.textContent = '保存图片';
-
-          card.appendChild(img);
-          card.appendChild(dlBtn);
-        }
-      }));
-
+      await Promise.allSettled(tasks);
       setStatus(`同步完成，共显示最新 ${files.length} 条`);
     } catch (e) {
       setStatus('错误：' + e.message);
