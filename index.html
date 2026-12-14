@@ -4,10 +4,8 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>我的跨设备同步板</title>
-  <title>我的跨设备同步板</title>
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>📲</text></svg>">
 <style>
-  <style>
     * { box-sizing: border-box; }
     body {
       margin: 0;
@@ -151,6 +149,10 @@
       <label class="file-label">
         选择图片发送
         <input id="fileInput" type="file" accept="image/*" class="hidden" onchange="uploadImage(this.files[0])" />
+      </label>
+      <label class="file-label">
+        选择表格发送
+        <input id="sheetInput" type="file" accept=".xlsx,.xls,.csv" class="hidden" onchange="uploadSheet(this.files[0])" />
       </label>
       <label class="check-label" title="不勾选时会自动压缩大图以加快传输速度；勾选后直接发送原图">
         <input id="rawMode" type="checkbox" />
@@ -384,6 +386,63 @@
     }
   }
 
+  async function uploadSheet(file) {
+    if (!file) return;
+    if (!getCfg().token) { toggleConfig(true); $('sheetInput').value = ''; return; }
+    try {
+      if (!/\.(xlsx|xls|csv)$/i.test(file.name)) throw new Error('只支持 xlsx、xls、csv 表格');
+      if (file.size > 20 * 1024 * 1024) throw new Error('表格超过 20MB，请压缩或拆分后再传');
+      setStatus(`正在上传表格 (${formatSize(file.size)})...`);
+      // 保留原文件名，去掉会破坏网址的字符
+      const safe = file.name.replace(/[\\/#?%]/g, '-');
+      const rand = Math.random().toString(36).slice(2, 6);
+      await putFile(`${Date.now()}_${rand}__${safe}`, await blobToBase64(file));
+      setStatus('表格发送成功！');
+      await loadItems();
+    } catch (e) {
+      setStatus('错误：' + e.message);
+    } finally {
+      $('sheetInput').value = '';
+    }
+  }
+
+  // 表格卡片：显示原文件名，点按钮时才下载
+  function showSheetCard(bodyBox, file) {
+    const name = file.name.includes('__') ? file.name.slice(file.name.indexOf('__') + 2) : file.name;
+    bodyBox.innerHTML = '';
+
+    const info = document.createElement('div');
+    info.className = 'item-text';
+    info.textContent = '📊 ' + name;
+
+    const btn = document.createElement('button');
+    btn.className = 'btn-green btn-sm';
+    btn.textContent = '下载表格';
+    btn.onclick = async () => {
+      btn.disabled = true;
+      btn.textContent = '下载中...';
+      try {
+        const bytes = await fetchBlobBytes(file.sha);
+        const url = URL.createObjectURL(new Blob([bytes], { type: 'application/octet-stream' }));
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = name;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 60000);
+      } catch (e) {
+        setStatus('错误：' + e.message);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = '下载表格';
+      }
+    };
+
+    bodyBox.appendChild(info);
+    bodyBox.appendChild(btn);
+  }
+
   async function deleteItem(path, sha) {
     if (!confirm('确定删除这条记录吗？')) return;
     setStatus('正在删除...');
@@ -402,7 +461,7 @@
   }
 
   async function resetStorage() {
-    if (!confirm('确定要【彻底清空还原】吗？\n\n这会清空当前所有文字图片，并抹除仓库的历史记录（就像网吧电脑重启清空一样），释放全部空间。')) {
+    if (!confirm('确定要【彻底清空还原】吗？\n\n这会清空当前所有文字、图片和表格，并抹除仓库的历史记录（就像网吧电脑重启清空一样），释放全部空间。')) {
       return;
     }
     const cfg = getCfg();
@@ -506,6 +565,7 @@
 
   async function loadCardContent(bodyBox, file) {
     const ext = file.name.split('.').pop().toLowerCase();
+    if (['xlsx', 'xls', 'csv'].includes(ext)) { showSheetCard(bodyBox, file); return; }
     bodyBox.innerHTML = `<div class="tip-box">正在加载内容 (${formatSize(file.size)})...</div>`;
 
     try {
@@ -585,7 +645,7 @@
       });
 
       if (res.status === 404) {
-        $('listBox').innerHTML = '<div class="card" style="color:#6b7280;text-align:center;">当前是干净的空状态，发一条文字或图片试试吧！</div>';
+        $('listBox').innerHTML = '<div class="card" style="color:#6b7280;text-align:center;">当前是干净的空状态，发一条文字、图片或表格试试吧！</div>';
         setStatus('已连接');
         return;
       }
