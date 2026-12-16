@@ -299,10 +299,13 @@
     return `${Date.now()}_${rand}.${ext}`;
   }
 
+  // 固定为 24 小时制：年/月/日 时:分:秒（手机电脑显示一致）
   function formatTime(filename) {
     const ts = Number(filename.split('_')[0]);
     if (!ts) return filename;
-    return new Date(ts).toLocaleString();
+    const d = new Date(ts);
+    const p = n => String(n).padStart(2, '0');
+    return `${d.getFullYear()}/${d.getMonth() + 1}/${d.getDate()} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
   }
 
   function getMime(ext) {
